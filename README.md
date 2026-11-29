@@ -10,6 +10,7 @@ Assembled directly with `nasm` and linked with `ld`. Every math kernel (`expf`, 
 | Project | Binary | Size | Deps | Key Numbers |
 |---|---|---:|---:|---|
 | **[01-qwen3-inference/](01-qwen3-inference/)** | `build/asm-llm` | **14,712 B** *(14,008 B `FAST_Q8=0`)* | **0** | Static Linux ELF running `Qwen/Qwen3-0.6B` (Q8_0, built-in BPE tokenizer, GQA + QK-Norm + RoPE + SwiGLU, single-shot & `--chat` multi-turn KV-cache REPL). **`FAST_Q8=1` (default):** **126.8 tok/s** decode at 40T (**20.7 tok/s** at 1T), **+18% to +36% faster than `llama.cpp` CPU (`Q8_0`) across 1..40T**, **`0.99965`** cosine & **64/64** exact greedy tokens vs PyTorch FP32. |
+| **Qwen3.5 Linux inference** | `build/asm-llm-qwen35` | Static Linux ELF | **0** | Qwen3.5-2B `.asmbin` v3 executable using the Linux CLI, threaded Q8 matmul engine, and hybrid DeltaNet/full-attention forward pass. |
 | **[02-baremetal-os/](02-baremetal-os/)** | `build/asm-llm-os.elf` | **24,252 B** *(23,612 B `FAST_Q8=0`)* | **0** | Bootable bare-metal `Qwen3-0.6B` OS with no Linux or Windows. Multiboot 1 -> Long Mode -> AVX2/FMA/F16C -> ACPI/APIC SMP -> VGA + PS/2 + COM1 multi-turn KV-cache chat (`/clear`, `/think`, `/bench`). **74–94 ms** boot, **134.9 tok/s** KVM EPYC (**23.7 tok/s** 1 vCPU, **136.6 tok/s** peak), **55.4 tok/s** live on Proxmox Xeon E5-2670 v3 with **0 GB** disk. |
 | **[03-minigpt-train/](03-minigpt-train/)** | `build/asm-gpt-train` | **32,944 B** | **0** | From-scratch FP32 Mini-GPT trainer and sampler. Register-blocked `6x16` AVX2+FMA SGEMM, full analytical backward pass (**`1.0000000000`** cosine across all 21 gradient tensors vs PyTorch CPU), decoupled AdamW, **27,662 train tok/s**, live 80x24 Braille TUI, `val_loss 4.19 -> 1.51` on TinyShakespeare in 4 min. |
 
@@ -97,6 +98,18 @@ make inference FAST_Q8=1
 ```
 
 Full step-by-step setup, model download, CLI flags, and benchmarks: **[01-qwen3-inference/README.md](01-qwen3-inference/README.md)**.
+
+### Run Qwen3.5-2B directly on Linux
+
+The regular `build/asm-llm` accepts Qwen3 `.asmbin` v1/v2. Qwen3.5 uses v3 and a hybrid architecture, so build its separate executable:
+
+```bash
+make inference-qwen35
+./build/asm-llm-qwen35 -m models/qwen3.5-2b-q8_0.asmbin \
+  -p "Say hi in five words." -n 32 -t 8
+```
+
+The v3 model file is about 1.9 GiB; allow extra RAM for runtime buffers.
 
 ### 2. Boot Bare-Metal Qwen3-0.6B OS in 24 KB (`02-baremetal-os/`)
 

@@ -30,7 +30,7 @@ FAST_Q8_STAMP := $(BUILD)/.fast_q8_$(FAST_Q8)
 SHARED_DIR := shared
 AFLAGS     := -f elf64 -DFAST_Q8=$(FAST_Q8) -I$(SHARED_DIR)/
 
-# --- Phase 1: Qwen3-0.6B Linux Inference Engine (12 KB static ELF) ---
+# --- Phase 1: Qwen3 Linux Inference Engine ---
 P1_DIR  := 01-qwen3-inference
 TARGET  := $(BUILD)/asm-llm
 TEST    := $(BUILD)/test_math
@@ -44,6 +44,11 @@ P1_SHARED_OBJS := \
 	$(BUILD)/transformer.o
 
 P1_OBJS := $(P1_SHARED_OBJS) $(BUILD)/main.o
+
+QWEN35_BUILD  := $(BUILD)/linux-qwen35
+QWEN35_TARGET := $(BUILD)/asm-llm-qwen35
+QWEN35_AFLAGS := -f elf64 -DFAST_Q8=$(FAST_Q8) -DQWEN35=1 -I$(SHARED_DIR)/
+QWEN35_OBJS   := $(addprefix $(QWEN35_BUILD)/,syscalls.o math.o matmul.o threads.o tokenizer.o transformer.o main.o)
 
 TEST_OBJS := \
 	$(BUILD)/syscalls.o \
@@ -89,7 +94,7 @@ TRAIN_OBJS := \
 	$(TRAIN_BUILD)/tui.o \
 	$(TRAIN_BUILD)/main.o
 
-.PHONY: all inference test-math check os os-qwen35 os-check os-iso os-iso-dual os-run train train-check check-all clean
+.PHONY: all inference inference-qwen35 test-math check os os-qwen35 os-check os-iso os-iso-dual os-run train train-check check-all clean
 
 all: inference $(TEST) os train
 
@@ -115,6 +120,20 @@ $(BUILD)/test_math.o: $(P1_DIR)/test_math.asm $(SHARED_DIR)/constants.inc $(FAST
 
 $(TARGET): $(P1_OBJS)
 	$(LD) $(LDFLAGS) $(P1_OBJS) -o $@
+
+inference-qwen35: $(QWEN35_TARGET)
+
+$(QWEN35_BUILD):
+	mkdir -p $@
+
+$(QWEN35_BUILD)/%.o: $(SHARED_DIR)/%.asm $(SHARED_DIR)/constants.inc $(FAST_Q8_STAMP) | $(QWEN35_BUILD)
+	$(NASM) $(QWEN35_AFLAGS) $< -o $@
+
+$(QWEN35_BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/constants.inc $(FAST_Q8_STAMP) | $(QWEN35_BUILD)
+	$(NASM) $(QWEN35_AFLAGS) $< -o $@
+
+$(QWEN35_TARGET): $(QWEN35_OBJS)
+	$(LD) $(LDFLAGS) $(QWEN35_OBJS) -o $@
 
 $(TEST): $(TEST_OBJS)
 	$(LD) $(LDFLAGS) $(TEST_OBJS) -o $@
