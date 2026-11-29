@@ -2,9 +2,10 @@
 """
 QEMU boot smoke test for the asm-llm bare-metal OS (Phase 2), driven over serial.
 
-  banner : boot, wait for the first `asm-llm> ` prompt, check the banner.
-  gen    : boot with a batch prompt (prompt=... shutdown=1), check the banner,
-           the generated text and the prefill/decode stats lines.
+  banner   : boot, wait for the first `asm-llm> ` prompt, check the banner.
+  gen      : boot with a batch prompt (prompt=... shutdown=1), check the banner,
+             the generated text and the prefill/decode stats lines.
+  sessions : check that independent chat sessions retain separate KV histories.
 
 Boots either -kernel/-initrd (default) or a GRUB ISO (--iso). Uses KVM when
 available (--accel kvm, -cpu host) or TCG (--accel tcg, -cpu max; very slow).
@@ -45,12 +46,20 @@ def build_cmd(a):
         cmd += ["-kernel", a.kernel, "-initrd", a.model]
         if a.mode == "gen":
             cmd += ["-append", f'prompt="{a.prompt}" max_tokens={a.max_tokens} think=0 shutdown=1']
-    cmd += [
-        "-display", "none", "-no-reboot",
-        "-chardev", "stdio,id=s0,mux=on,signal=off",
-        "-serial", "chardev:s0", "-mon", "chardev=s0",
-        "-device", "isa-debug-exit,iobase=0x501,iosize=0x02",
-    ]
+        elif a.mode == "sessions":
+            cmd += ["-append", "max_tokens=1"]
+    if a.mode == "sessions":
+        cmd += [
+            "-display", "none", "-no-reboot", "-monitor", "none", "-serial", "stdio",
+            "-device", "isa-debug-exit,iobase=0x501,iosize=0x02",
+        ]
+    else:
+        cmd += [
+            "-display", "none", "-no-reboot",
+            "-chardev", "stdio,id=s0,mux=on,signal=off",
+            "-serial", "chardev:s0", "-mon", "chardev=s0",
+            "-device", "isa-debug-exit,iobase=0x501,iosize=0x02",
+        ]
     return cmd
 
 
@@ -96,9 +105,73 @@ def run_qemu(cmd, goal, timeout):
     return buf, seen, p.returncode, time.time() - t0
 
 
+def run_session_test(cmd, timeout):
+    """Boot the REPL and verify that session switching isolates KV history."""
+    t0 = time.time()
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, bufsize=0)
+    buf = bytearray()
+
+    def wait_for(needle, start, deadline):
+        while needle not in buf[start:]:
+            left = deadline - time.time()
+            if left <= 0:
+                raise TimeoutError(
+                    f"timed out waiting for {needle!r}; serial tail={bytes(buf[-2000:])!r}"
+                )
+            ready, _, _ = select.select([p.stdout], [], [], min(left, 0.5))
+            if ready:
+                data = os.read(p.stdout.fileno(), 65536)
+                if not data:
+                    raise RuntimeError(
+                        f"QEMU exited early ({p.poll()}); serial tail={bytes(buf[-2000:])!r}"
+                    )
+                buf.extend(data)
+
+    def command(line):
+        start = len(buf)
+        p.stdin.write(line.encode() + b"\n")
+        p.stdin.flush()
+        wait_for(b"asm-llm> ", start, time.time() + timeout)
+        return bytes(buf[start:])
+
+    try:
+        wait_for(b"asm-llm> ", 0, time.time() + timeout)
+        first = command("same prompt")
+        command("/new")
+        second = command("same prompt")
+        command("/use 1")
+        third = command("follow-up")
+        sessions = command("/sessions")
+
+        context_matches = [re.search(rb"ctx=(\d+)/", output) for output in (first, second, third)]
+        if any(match is None for match in context_matches):
+            raise AssertionError(f"missing context stats; serial tail={bytes(buf[-2000:])!r}")
+        positions = [int(match.group(1)) for match in context_matches]
+        if positions[0] != positions[1]:
+            raise AssertionError(f"fresh sessions have different positions: {positions}")
+        if positions[2] <= positions[0]:
+            raise AssertionError(f"switching back did not retain history: {positions}")
+        if b"#1 (current)" not in sessions or b"#2" not in sessions:
+            raise AssertionError("session listing did not report both sessions")
+
+        p.stdin.write(b"/quit\n")
+        p.stdin.flush()
+        p.wait(timeout=20)
+        return bytes(buf), time.time() - t0, p.returncode
+    finally:
+        if p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("mode", choices=["banner", "gen"])
+    ap.add_argument("mode", choices=["banner", "gen", "sessions"])
     ap.add_argument("--kernel", default="build/asm-llm-os.elf")
     ap.add_argument("--model", default="models/qwen3-0.6b-q8_0.asmbin")
     ap.add_argument("--iso", help="boot this GRUB ISO instead of -kernel/-initrd (banner mode only)")
@@ -114,7 +187,7 @@ def main():
     ap.add_argument("--log", help="write raw serial output here")
     a = ap.parse_args()
 
-    if a.iso and a.mode == "gen":
+    if a.iso and a.mode != "banner":
         ap.error("--iso supports banner mode only (the ISO's cmdline is fixed at build time)")
     for path in ([a.iso] if a.iso else [a.kernel, a.model]):
         if not os.path.isfile(path):
@@ -127,6 +200,16 @@ def main():
 
     cmd = build_cmd(a)
     print("CMD:", " ".join(cmd), flush=True)
+    if a.mode == "sessions":
+        buf, elapsed, rc = run_session_test(cmd, timeout)
+        if a.log:
+            with open(a.log, "wb") as f:
+                f.write(buf)
+        print("[test] PASS: independent sessions retain isolated KV histories")
+        print(f"[test] elapsed={elapsed:.1f}s qemu_exit={rc}")
+        print("[test] RESULT: OK")
+        return 0
+
     goal = re.compile(rb"asm-llm> " if a.mode == "banner" else rb"\[asm-llm-os\] boot\s*:")
     buf, seen, rc, elapsed = run_qemu(cmd, goal, timeout)
     if a.log:

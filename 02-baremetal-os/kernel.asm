@@ -15,6 +15,20 @@ default rel
 %include "constants.inc"
 %include "os_constants.inc"
 
+%define MAX_CHAT_SESSIONS 4
+%define SESSION_ACTIVE 0
+%define SESSION_CHAT_POS 8
+%define SESSION_MAX_TOK 16
+%define SESSION_RNG 24
+%define SESSION_TEMP 32
+%define SESSION_TOPP 36
+%define SESSION_THINK 40
+%define SESSION_RAW 44
+%define SESSION_SINGLE_TURN 48
+%define SESSION_PRINT_TOKENS 52
+%define SESSION_CTX 56
+%define SESSION_SLOT_SIZE (SESSION_CTX + CTX_SIZE)
+
 extern g_ctx
 extern g_mb_magic
 extern g_mb_info
@@ -183,6 +197,9 @@ kernel_main:
     mov     [rel g_ctx + CTX_TAP_FN], rax
 .no_taps:
 %endif
+    mov     qword [rel current_session], 0
+    mov     qword [rel session_slots + SESSION_ACTIVE], 1
+    call    session_save_current
 
     ; Capture boot-ready timestamp (from _start to model+SMP ready)
     call    timer_ns
@@ -295,7 +312,7 @@ kernel_main:
     test    eax, eax
     jnz     .do_halt
 
-    ; /clear, /new, /reset — reset multi-turn KV-cache history
+    ; /clear and /reset clear the current session; /new creates a separate one
     mov     rdi, r12
     lea     rsi, [rel cmd_clear]
     call    str_eq
@@ -306,7 +323,7 @@ kernel_main:
     lea     rsi, [rel cmd_new]
     call    str_eq
     test    eax, eax
-    jnz     .do_clear
+    jnz     .do_new_session
 
     mov     rdi, r12
     lea     rsi, [rel cmd_reset]
@@ -382,11 +399,117 @@ kernel_main:
     lea     rsi, [rel cmd_help]
     call    str_eq
     test    eax, eax
-    jz      .run_user_prompt
+    jz      .chk_sessions
     mov     dil, VGA_ATTR_GREY
     call    vga_set_color
     mov     edi, 1
     lea     rsi, [rel msg_repl_help]
+    call    write_cstr
+    jmp     .repl_loop
+
+.chk_sessions:
+    mov     rdi, r12
+    lea     rsi, [rel cmd_sessions]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_use_session
+    call    session_list
+    jmp     .repl_loop
+
+.chk_use_session:
+    lea     rsi, [rel cmd_use_prefix]
+    mov     rdi, r12
+    mov     ecx, 5
+.use_prefix_cmp:
+    mov     al, [rdi]
+    cmp     al, [rsi]
+    jne     .run_user_prompt
+    inc     rdi
+    inc     rsi
+    loop    .use_prefix_cmp
+    cmp     byte [rdi], '1'
+    jb      .session_not_found
+    cmp     byte [rdi], '0' + MAX_CHAT_SESSIONS
+    ja      .session_not_found
+    movzx   eax, byte [rdi]
+    sub     eax, '0'
+    inc     rdi
+    cmp     byte [rdi], 0
+    jne     .session_not_found
+    dec     rax
+    mov     r13, rax
+    lea     rdx, [rel session_slots]
+    imul    rax, r13, SESSION_SLOT_SIZE
+    cmp     qword [rdx + rax + SESSION_ACTIVE], 0
+    je      .session_not_found
+    cmp     r13, [rel current_session]
+    je      .session_already_active
+    call    session_save_current
+    mov     rdi, r13
+    call    session_restore
+    mov     dil, VGA_ATTR_CYAN
+    call    vga_set_color
+    mov     edi, 1
+    lea     rsi, [rel msg_session_switched]
+    call    write_cstr
+    mov     rsi, r13
+    inc     rsi
+    call    write_u64
+    mov     edi, 1
+    lea     rsi, [rel msg_nl]
+    call    write_cstr
+    jmp     .repl_loop
+
+.session_already_active:
+    mov     dil, VGA_ATTR_CYAN
+    call    vga_set_color
+    mov     edi, 1
+    lea     rsi, [rel msg_session_already_active]
+    call    write_cstr
+    mov     rsi, r13
+    inc     rsi
+    call    write_u64
+    mov     edi, 1
+    lea     rsi, [rel msg_nl]
+    call    write_cstr
+    jmp     .repl_loop
+
+.session_not_found:
+    mov     dil, VGA_ATTR_YELLOW
+    call    vga_set_color
+    mov     edi, 1
+    lea     rsi, [rel msg_session_not_found]
+    call    write_cstr
+    jmp     .repl_loop
+
+.do_new_session:
+    call    session_create
+    mov     r13, rax
+    test    rax, rax
+    js      .new_session_failed
+    mov     dil, VGA_ATTR_CYAN
+    call    vga_set_color
+    mov     edi, 1
+    lea     rsi, [rel msg_session_created]
+    call    write_cstr
+    mov     rsi, r13
+    call    write_u64
+    mov     edi, 1
+    lea     rsi, [rel msg_nl]
+    call    write_cstr
+    jmp     .repl_loop
+
+.new_session_failed:
+    cmp     r13, -1
+    jne     .new_session_oom
+    lea     rsi, [rel msg_session_limit]
+    jmp     .new_session_error
+.new_session_oom:
+    lea     rsi, [rel msg_session_oom]
+.new_session_error:
+    mov     dil, VGA_ATTR_YELLOW
+    call    vga_set_color
+    mov     edi, 1
     call    write_cstr
     jmp     .repl_loop
 
@@ -769,6 +892,157 @@ run_inference:
     pop     r13
     pop     r12
     pop     rbp
+    pop     rbx
+    ret
+
+; Save the active runtime context and per-session chat/generation state.
+session_save_current:
+    mov     rax, [rel current_session]
+    imul    rax, SESSION_SLOT_SIZE
+    lea     r8, [rel session_slots]
+    add     r8, rax
+    mov     qword [r8 + SESSION_ACTIVE], 1
+    mov     rax, [rel g_chat_pos]
+    mov     [r8 + SESSION_CHAT_POS], rax
+    mov     rax, [rel opt_max_tok]
+    mov     [r8 + SESSION_MAX_TOK], rax
+    mov     rax, [rel opt_rng]
+    mov     [r8 + SESSION_RNG], rax
+    mov     eax, [rel opt_temp]
+    mov     [r8 + SESSION_TEMP], eax
+    mov     eax, [rel opt_topp]
+    mov     [r8 + SESSION_TOPP], eax
+    mov     eax, [rel opt_think]
+    mov     [r8 + SESSION_THINK], eax
+    mov     eax, [rel opt_raw]
+    mov     [r8 + SESSION_RAW], eax
+    mov     eax, [rel opt_single_turn]
+    mov     [r8 + SESSION_SINGLE_TURN], eax
+    mov     eax, [rel opt_print_toks]
+    mov     [r8 + SESSION_PRINT_TOKENS], eax
+    lea     rsi, [rel g_ctx]
+    lea     rdi, [r8 + SESSION_CTX]
+    mov     ecx, CTX_SIZE / 8
+    cld
+    rep movsq
+    ret
+
+; Restore a session slot selected by zero-based index in rdi.
+session_restore:
+    mov     r8, rdi
+    mov     [rel current_session], r8
+    imul    r8, SESSION_SLOT_SIZE
+    lea     rdx, [rel session_slots]
+    add     rdx, r8
+    mov     rax, [rdx + SESSION_CHAT_POS]
+    mov     [rel g_chat_pos], rax
+    mov     rax, [rdx + SESSION_MAX_TOK]
+    mov     [rel opt_max_tok], rax
+    mov     rax, [rdx + SESSION_RNG]
+    mov     [rel opt_rng], rax
+    mov     eax, [rdx + SESSION_TEMP]
+    mov     [rel opt_temp], eax
+    mov     eax, [rdx + SESSION_TOPP]
+    mov     [rel opt_topp], eax
+    mov     eax, [rdx + SESSION_THINK]
+    mov     [rel opt_think], eax
+    mov     eax, [rdx + SESSION_RAW]
+    mov     [rel opt_raw], eax
+    mov     eax, [rdx + SESSION_SINGLE_TURN]
+    mov     [rel opt_single_turn], eax
+    mov     eax, [rdx + SESSION_PRINT_TOKENS]
+    mov     [rel opt_print_toks], eax
+    lea     rsi, [rdx + SESSION_CTX]
+    lea     rdi, [rel g_ctx]
+    mov     ecx, CTX_SIZE / 8
+    cld
+    rep movsq
+    ret
+
+; Allocate a fresh per-session scratch/KV arena. Model tensor pointers remain
+; zero-copy references to the same Multiboot module.
+session_create:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    xor     r12d, r12d
+    lea     rbx, [rel session_slots]
+.find_free:
+    cmp     r12, MAX_CHAT_SESSIONS
+    jae     .full
+    mov     rax, r12
+    imul    rax, SESSION_SLOT_SIZE
+    cmp     qword [rbx + rax + SESSION_ACTIVE], 0
+    je      .free_found
+    inc     r12
+    jmp     .find_free
+.free_found:
+    call    session_save_current
+    mov     rdi, [rel g_mod_start]
+    mov     rsi, [rel g_mod_size]
+    mov     rdx, [rel opt_ctx_len]
+    call    model_init
+    test    rax, rax
+    js      .oom
+    mov     [rel current_session], r12
+    mov     qword [rel g_chat_pos], 0
+    mov     rax, r12
+    imul    rax, SESSION_SLOT_SIZE
+    mov     qword [rbx + rax + SESSION_ACTIVE], 1
+    call    session_save_current
+    lea     rax, [r12 + 1]
+    jmp     .ret
+.full:
+    mov     rax, -1
+    jmp     .ret
+.oom:
+    mov     rdi, [rel current_session]
+    call    session_restore
+    mov     rax, -2
+.ret:
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+session_list:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     edi, 1
+    lea     rsi, [rel msg_sessions]
+    call    write_cstr
+    xor     r12d, r12d
+.loop:
+    cmp     r12, MAX_CHAT_SESSIONS
+    jae     .done
+    lea     rbx, [rel session_slots]
+    mov     rax, r12
+    imul    rax, SESSION_SLOT_SIZE
+    cmp     qword [rbx + rax + SESSION_ACTIVE], 0
+    je      .advance
+    mov     edi, 1
+    lea     rsi, [rel msg_session_entry]
+    call    write_cstr
+    mov     rsi, r12
+    inc     rsi
+    mov     edi, 1
+    call    write_u64
+    cmp     r12, [rel current_session]
+    jne     .next
+    mov     edi, 1
+    lea     rsi, [rel msg_session_current]
+    call    write_cstr
+.next:
+    mov     edi, 1
+    lea     rsi, [rel msg_nl]
+    call    write_cstr
+.advance:
+    inc     r12
+    jmp     .loop
+.done:
+    add     rsp, 8
+    pop     r12
     pop     rbx
     ret
 
@@ -1613,10 +1887,19 @@ ban_mod_ctx:    db ", 28L, ctx=", 0
 %endif
 
 msg_prompt_lbl: db "Prompt: ", 0
-msg_repl_help:  db "Interactive Bare-Metal Chat (/clear, /think, /nothink, /bench, /halt, /help)", 10, 0
+msg_repl_help:  db "Chat: /new /sessions /use N /clear /think /nothink /bench /halt /help", 10, 0
 msg_repl_prompt: db 10, "asm-llm> ", 0
 msg_chat_cleared: db "[chat] history cleared (ctx=0/", 0
 msg_ctx_full:   db "[chat] context full, resetting KV-cache", 10, 0
+msg_session_created: db "[session] created and switched to #", 0
+msg_session_switched: db "[session] switched to #", 0
+msg_session_already_active: db "[session] already active: #", 0
+msg_session_not_found: db "[session] invalid or inactive; use /sessions", 10, 0
+msg_session_limit: db "[session] maximum session slots reached", 10, 0
+msg_session_oom: db "[session] could not allocate private context; guest RAM exhausted", 10, 0
+msg_sessions:   db "[sessions]", 10, 0
+msg_session_current: db " (current)", 0
+msg_session_entry: db "  #", 0
 msg_think_on:   db "[mode] think=1 (Qwen3 reasoning enabled)", 10, 0
 msg_think_off:  db "[mode] think=0 (direct answer mode)", 10, 0
 msg_poweroff:   db "Powering off bare-metal VM...", 10, 0
@@ -1647,6 +1930,8 @@ cmd_exit:       db "exit", 0
 cmd_clear:      db "/clear", 0
 cmd_new:        db "/new", 0
 cmd_reset:      db "/reset", 0
+cmd_sessions:   db "/sessions", 0
+cmd_use_prefix: db "/use ", 0
 cmd_think:      db "/think", 0
 cmd_nothink:    db "/nothink", 0
 cmd_bench:      db "/bench", 0
@@ -1706,6 +1991,9 @@ g_mod_end:        resq 1
 g_mod_size:       resq 1
 g_active_cores:   resq 1
 g_chat_pos:       resq 1
+current_session:  resq 1
+alignb 64
+session_slots:    resb MAX_CHAT_SESSIONS * SESSION_SLOT_SIZE
 
 opt_max_tok:      resq 1
 opt_ctx_len:      resq 1

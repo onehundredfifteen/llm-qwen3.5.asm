@@ -145,13 +145,18 @@ qm terminal 250
 
 ### Interactive Console (`asm-llm>`)
 
-By default, the bare-metal console runs in **multi-turn chat mode with persistent KV-cache**: each new user turn prefills only the new Qwen3 chat tokens starting at `g_chat_pos` without recomputing earlier turns, closes every assistant turn in the KV-cache with `<|im_end|>\n`, and displays live context usage (`ctx=X/2048`) in the decode stats line. When the KV-cache approaches `max_seq` (`pos + n_prompt + 64 >= max_seq`), it prints `[chat] context full, resetting KV-cache` and resets cleanly. If booted with `prompt="..."` and `shutdown=0`, the initial batch turn stays in the KV-cache so you can continue the same conversation in the REPL.
+By default, the bare-metal console runs in **multi-turn chat mode with persistent KV-cache**: each new user turn prefills only the new Qwen3 chat tokens starting at `g_chat_pos` without recomputing earlier turns, closes every assistant turn in the KV-cache with `<|im_end|>\n`, and displays live context usage (`ctx=X/2048`) in the decode stats line. When the KV-cache approaches `max_seq` (`pos + n_prompt + 64 >= max_seq`), it prints `[chat] context full, resetting KV-cache` and resets cleanly. If booted with `prompt="..."` and `shutdown=0`, the initial batch turn stays in the first session's KV-cache so you can continue that conversation in the REPL.
+
+The console supports up to four switchable chat sessions. Each session has a private KV-cache and inference workspace; all sessions point to the same zero-copy model weights. Inference is serialized on the single console, and creating sessions can fail if guest RAM is exhausted. This is session separation, not user authentication or simultaneous network access.
 
 Both PS/2 keyboard (VGA) and COM1 serial (`115200 8N1`) are polled simultaneously. Type any message and press Enter, or use a built-in command:
 
 | Command | Action |
 |---|---|
-| `/clear`, `/new`, `/reset` | Clear conversation history (`g_chat_pos = 0`, prints `ctx=0/2048`) |
+| `/new` | Allocate a fresh isolated session and switch to it |
+| `/sessions` | List active sessions and mark the current one |
+| `/use N` | Switch to active session `N` |
+| `/clear`, `/reset` | Clear the current session's conversation history |
 | `/think` | Enable Qwen3 `<think>...</think>` reasoning mode |
 | `/nothink` | Disable reasoning mode (direct answers, default) |
 | `/bench` | Reset KV-cache and run built-in latency/throughput benchmark prompt |
