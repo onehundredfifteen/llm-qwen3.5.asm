@@ -104,6 +104,18 @@ There is no dynamic section in this file.
   -p "Объясни в двух предложениях, как работает стек вызовов в процессоре." -n 128 -t 16
 ```
 
+### Qwen3.5-2B Linux executable
+
+Qwen3.5 uses `.asmbin` v3, which the Qwen3 `build/asm-llm` does not accept. Build the v3/hybrid-architecture Linux executable separately:
+
+```bash
+make inference-qwen35
+./build/asm-llm-qwen35 -m models/qwen3.5-2b-q8_0.asmbin \
+  -p "Say hi in five words." -n 32 -t 8
+```
+
+The model file is about 1.9 GiB, so leave additional RAM available for its inference buffers. Standard CLI options, including `--chat`, are supported.
+
 > **Note — `<think>` blocks stay in chat history (known deviation, #12):**
 > In `--chat`, the KV cache is append-only, so the prompt tokens of each
 > assistant turn stay in the history of every later turn. In no-think mode
