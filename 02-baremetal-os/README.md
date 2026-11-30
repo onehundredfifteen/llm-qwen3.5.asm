@@ -155,13 +155,15 @@ Both PS/2 keyboard (VGA) and COM1 serial (`115200 8N1`) are polled simultaneousl
 |---|---|
 | `/new` | Allocate a fresh isolated session and switch to it |
 | `/sessions` | List active sessions and mark the current one |
-| `/use N` | Switch to active session `N` |
+| `/use N` | Switch to active session `N` (valid slots are 1–4) |
 | `/clear`, `/reset` | Clear the current session's conversation history |
 | `/think` | Enable Qwen3 `<think>...</think>` reasoning mode |
 | `/nothink` | Disable reasoning mode (direct answers, default) |
 | `/bench` | Reset KV-cache and run built-in latency/throughput benchmark prompt |
 | `/halt` or `/quit` | Trigger clean ACPI S5 poweroff |
 | `/help` | Show available console commands |
+
+If `N` is outside 1–4, or names a session that has not been created, the console prints `[session] invalid or inactive; use /sessions` and keeps the current session active. Creating more than four sessions is not possible; `/new` reports that the maximum session slots have been reached.
 
 ### Multiboot Kernel Cmdline Options
 
