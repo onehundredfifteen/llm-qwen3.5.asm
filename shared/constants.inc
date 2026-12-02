@@ -270,14 +270,15 @@
 %define CTX_KV_BLOCK_BYTES  616         ; uint64: total bytes per block (K half + V half)
 %define CTX_SIZE            640
 %else
-; 384..407 are reserved for open PRs: 384..399 = Q4 fields (#64),
-; 400 = CTX_BUF_TILE (#63). Do not reuse.
-%define CTX_KV_MAX_BLOCKS   408         ; uint64: ceil(max_seq / KV_BLOCK_TOKENS)
-%define CTX_KV_LAYER_BYTES  416         ; uint64: bytes per layer inside one K (or V) half of a block
-%define CTX_KV_HEAD_BYTES   424         ; uint64: bytes per kv head inside one layer of a block
-%define CTX_KV_V_OFF        432         ; uint64: byte offset of the V half inside a block
-%define CTX_KV_BLOCK_BYTES  440         ; uint64: total bytes per block (K half + V half)
-%define CTX_SIZE            448
+; 384..463 are reserved for PRs that land before this one: 384..399 = Q4
+; fields (#64), 400..455 = batched-prefill buffers CTX_BB_* (#80),
+; 456 = CTX_BUF_TILE (#63). Do not reuse.
+%define CTX_KV_MAX_BLOCKS   464         ; uint64: ceil(max_seq / KV_BLOCK_TOKENS)
+%define CTX_KV_LAYER_BYTES  472         ; uint64: bytes per layer inside one K (or V) half of a block
+%define CTX_KV_HEAD_BYTES   480         ; uint64: bytes per kv head inside one layer of a block
+%define CTX_KV_V_OFF        488         ; uint64: byte offset of the V half inside a block
+%define CTX_KV_BLOCK_BYTES  496         ; uint64: total bytes per block (K half + V half)
+%define CTX_SIZE            504
 %endif
 
 ; --- Paged KV-cache ---
